@@ -42,14 +42,17 @@ import {
   type Direction,
   type SwapState,
 } from "../protocol/swap";
-import { channelInfo, detailsComplete, type ChannelDetails } from "../lib/channels";
+import { channelInfo, detailsComplete, validateDetails, type ChannelDetails } from "../lib/channels";
 import { commit, htlcPreimage, paymentHashOf, verifyCommitment, type KeyRing } from "../lib/keys";
 import { payerKey, payerSignal, type PayerSignal } from "../lib/payerHistory";
 import { useAgent } from "../store/agent";
+import { useAutomation } from "../store/automation";
 import { useSession } from "../store/session";
 import { hydrateSwaps, persistPaymentBindings, payloadFrom, swapState, useSwaps, type SwapRecord } from "../store/swaps";
 import { useWallet } from "../store/wallet";
+import { getInvoice, getPayRequest, mpesaPhone, wholeKes } from "./bridge";
 import type { AgentListing } from "./discovery";
+import { findCollection, initiatePrompt, phoneTail, promptStatus } from "./payhero";
 import { publish, publishAll, query, resetPool, sign, subscribe } from "./nostr";
 import * as wallet from "./wallet";
 
@@ -499,6 +502,16 @@ async function duty(id: string): Promise<boolean> {
       return false;
     }
 
+    if (st.status === "secured") {
+      // Fiat duties an automated agent fulfills itself; each helper decides
+      // from the user's own toggles whether to act at all.
+      if (direction === "fiat_to_btc" && (await promptCustomer(id))) return true;
+      if (direction === "btc_to_fiat" && (await autoPayout(id, ring))) return true;
+      return false;
+    }
+
+    if (st.status === "fiat_sent" && direction === "fiat_to_btc") return autoConfirmFiat(id);
+
     if (st.status === "settlement_authorized") {
       const hash = lockHash(rec, st);
       if (!hash) return false;
@@ -774,6 +787,189 @@ async function lockAndSecure(id: string): Promise<boolean> {
   return false;
 }
 
+// -- agent automation ----------------------------------------------------------
+
+/** How long a started bridge payout gets to show up in the wallet before it's asked about again. */
+const PAYOUT_SETTLE_SECS = 5 * 60;
+
+/**
+ * The toggles gate starting new fiat actions, and Payhero features also need
+ * credentials. They are read at the moment of action, so switching a toggle
+ * off mid-swap stops the next automated step. A payment already in flight is
+ * tracked to completion no matter what the toggles say — recording a payment
+ * the wallet already made is not automation, it is honesty about what happened.
+ */
+function automationOn() {
+  const a = useAutomation.getState();
+  return {
+    payout: a.autoPayout,
+    release: a.autoRelease && a.payheroConfigured,
+    prompt: a.autoPrompt && a.payheroConfigured,
+  };
+}
+
+/** Whole KES the swap moves, or null when it isn't something M-Pesa carries exactly. */
+function swapKes(st: SwapState): number | null {
+  if (st.root.terms.fiat.currency !== "KES") return null;
+  return wholeKes(st.root.terms.fiat.amount);
+}
+
+/** When the lock was attested — the customer's payment can only have happened after that. */
+function secureAnchor(rec: SwapRecord): number {
+  const st = swapState(rec);
+  const secure = st.chain.find((a) => a.action === "core/secure");
+  return (secure?.createdAt ?? st.root.createdAt) - 300;
+}
+
+/**
+ * Agent sells bitcoin (fiat_to_btc): once the lock is secured, push a Payhero
+ * M-Pesa prompt to the customer's phone, if the customer shared the number
+ * they pay from and prompt automation is on. The customer still approves the
+ * prompt on their phone and marks the swap paid; their word is what the
+ * protocol needs, Payhero only carries the money.
+ */
+async function promptCustomer(id: string): Promise<boolean> {
+  const rec = record(id);
+  const st = swapState(rec);
+  if (!automationOn().prompt || rec.local.promptStartedAt) return false;
+  const kes = swapKes(st);
+  if (kes === null) return false;
+  const payer = privateTermsOf(rec)?.payer;
+  const phone = payer ? mpesaPhone(payer.channel, payer.details) : null;
+  if (!phone) return false;
+  const channelId = useAutomation.getState().payheroChannel;
+  if (!channelId) throw new Error("Add your Payhero channel id in Automated payments first");
+  const ref = await initiatePrompt({ kes, phone, channelId, externalReference: id });
+  useSwaps.getState().patchLocal(id, { promptStartedAt: now(), payheroRef: ref ?? undefined });
+  await sendChat(id, `I've sent an M-Pesa payment prompt to +${phone}. Approve it on your phone, then tap "I've paid" here.`)
+    .catch(() => undefined);
+  return true;
+}
+
+/**
+ * Agent buys bitcoin (btc_to_fiat): pay the customer over the bitcoin.co.ke
+ * bridge from our own wallet, and record the M-Pesa receipt as the payment
+ * reference. Starts only while payout automation is on; once an invoice is
+ * being paid, it is tracked to completion regardless of the toggle, so a paid
+ * bridge payout is never stranded without its reference.
+ */
+async function autoPayout(id: string, ring: KeyRing): Promise<boolean> {
+  const rec = record(id);
+  const pay = rec.local.fiatPayout;
+
+  if (pay) {
+    const tx = await wallet.findHtlc(pay.paymentHash, "out").catch(() => null);
+    if (tx?.status === "complete") {
+      if (sentByMe(rec, "fiat_sent")) return false;
+      await markFiatSent(id, pay.receiptUrl);
+      return true;
+    }
+    if (tx?.status === "failed" || (!tx && now() - pay.startedAt > PAYOUT_SETTLE_SECS)) {
+      // A bounced or never-sent payment: nothing left the wallet, so try again.
+      useSwaps.getState().patchLocal(id, { fiatPayout: undefined });
+      return true;
+    }
+    return false;
+  }
+
+  if (!automationOn().payout) return false;
+  return startBridgePayout(id, ring);
+}
+
+/**
+ * Request a KES invoice for the customer's number and pay it from the wallet.
+ * Shared by the automation duty and the manual "pay over the bridge" action;
+ * throws with the reason when the payout can't be automated at all.
+ */
+async function startBridgePayout(id: string, ring: KeyRing): Promise<boolean> {
+  const rec = record(id);
+  const st = swapState(rec);
+  if (st.status !== "secured") return false;
+  if (now() > st.root.terms.deadlines.fiat_pay_by - MIN_PAY_TIME) {
+    throw new Error("Too close to the payment deadline to pay over the bridge safely");
+  }
+  const kes = swapKes(st);
+  if (kes === null) return false;
+  const payout = privateTermsOf(rec)?.payout;
+  const phone = payout ? mpesaPhone(payout.channel, payout.details) : null;
+  if (!phone) return false;
+
+  await getPayRequest(phone);
+  const invoice = await getInvoice(phone, kes);
+  if (invoice.convertedKes !== kes) throw new Error("The bridge quoted a different KES amount than this swap");
+  // A claimed number collects bitcoin directly — paying it would not send KES.
+  if (!invoice.receiptUrl || !invoice.paymentHash) {
+    throw new Error("This number collects bitcoin, not M-Pesa. Pay the customer manually.");
+  }
+  if (useSwaps.getState().paymentBindings[invoice.paymentHash] ||
+      invoice.paymentHash === paymentHashOf(htlcPreimage(ring.identity.sk, id))) {
+    throw new Error("The bridge invoice's payment hash is already in use");
+  }
+
+  const parsed = await wallet.parseInput(invoice.bolt11);
+  const prepared = await wallet.prepareSend(parsed, undefined, undefined, wallet.idempotencyUuid(`pontmore/fiat-payout/${id}`));
+  const balance = await wallet.balanceSats();
+  if (balance < prepared.amountSats + prepared.feeSats) throw new Error("Not enough bitcoin to pay the customer over M-Pesa");
+
+  useSwaps.getState().patchLocal(id, {
+    fiatPayout: { paymentHash: invoice.paymentHash, receiptUrl: invoice.receiptUrl, startedAt: now() },
+  });
+  try {
+    await prepared.send();
+  } catch (e) {
+    // The next attempt requests a fresh invoice only if no payment left the wallet.
+    const tx = await wallet.findHtlc(invoice.paymentHash, "out").catch(() => null);
+    if (!tx) useSwaps.getState().patchLocal(id, { fiatPayout: undefined });
+    throw e;
+  }
+  void useWallet.getState().refresh();
+  return true;
+}
+
+/** User action: pay the customer over the bridge by hand, whatever the toggles say. */
+export async function payFiatViaBridge(id: string): Promise<void> {
+  await hydrateSwaps();
+  if (!(await startBridgePayout(id, k()))) schedule(id);
+}
+
+/**
+ * Agent sells bitcoin (fiat_to_btc): the customer says they paid — check with
+ * Payhero that the money really arrived, then confirm and release. Only runs
+ * while release automation is on, and never in the last minutes before the
+ * confirmation deadline. A released prompt is verified precisely by its
+ * reference; otherwise the account is scanned for the exact amount, after the
+ * lock, from the payer or with the receipt code the customer committed.
+ * Anything less than that stays manual.
+ */
+async function autoConfirmFiat(id: string): Promise<boolean> {
+  const rec = record(id);
+  const st = swapState(rec);
+  if (!automationOn().release) return false;
+  if (now() >= st.root.terms.deadlines.fiat_confirm_by - 300) return false;
+  const kes = swapKes(st);
+  if (kes === null) return false;
+
+  const sent = payloadFrom(rec, fiatSender(st.root), "fiat_sent");
+  const committed = sent?.reference ? parsePaymentReference(sent.reference) : null;
+  const payerTail = committed?.payer ? phoneTail(committed.payer) : undefined;
+
+  const pushed = rec.local.payheroRef;
+  if (pushed) {
+    const status = await promptStatus(pushed).catch(() => null);
+    if (status === "pending") return false;
+    if (status === "complete") {
+      await confirmAndRelease(id);
+      return true;
+    }
+    // A failed prompt isn't proof of anything; the customer may have paid another way.
+  }
+
+  const match = await findCollection({ kes, payerTail, since: secureAnchor(rec), reference: committed?.reference });
+  if (!match) return false;
+  await confirmAndRelease(id);
+  return true;
+}
+
 interface RequestCheck {
   problems: string[];
   /** Set when the agent couldn't check the request yet; never decline on it. */
@@ -847,6 +1043,18 @@ export interface NewSwap {
   payout?: ChannelDetails;
 }
 
+/**
+ * A customer buying bitcoin can share, privately, the M-Pesa number they pay
+ * from — that is what lets an automated agent push a payment prompt to their
+ * phone and match their payment, instead of waiting on a manual transfer.
+ */
+function customerPayerTerms(input: NewSwap): PrivateTerms {
+  const phone = useAutomation.getState().payerPhone;
+  if (!phone) return {};
+  const { valid, data } = validateDetails(input.channel, { phoneNumber: phone });
+  return valid ? { payer: { channel: input.channel, details: data } } : {};
+}
+
 export async function createSwap(input: NewSwap): Promise<string> {
   await hydrateSwaps();
   const ring = k();
@@ -863,7 +1071,7 @@ export async function createSwap(input: NewSwap): Promise<string> {
       throw new Error(`Add your ${channelInfo(input.channel).short} details so the agent can pay you`);
   }
   const privateTerms: PrivateTerms =
-    input.direction === "fiat_to_btc" ? {} : { payout: { channel: input.channel, details: input.payout! } };
+    input.direction === "fiat_to_btc" ? customerPayerTerms(input) : { payout: { channel: input.channel, details: input.payout! } };
   const privateTermsBytes = JSON.stringify(privateTerms);
   const escrowPk = input.offer.escrow.split(":")[1];
   const root = sign(

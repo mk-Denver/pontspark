@@ -16,6 +16,7 @@ import { type DisputeClass } from "../protocol/constants";
 import { parseOffer } from "../protocol/offer";
 import { parsePaymentReference, parsePrivateTerms } from "../protocol/payloads";
 import { bitcoinProvider, fiatReceiver, fiatSender } from "../protocol/swap";
+import { mpesaPhone } from "../services/bridge";
 import { fetchProfile } from "../services/discovery";
 import * as engine from "../services/swapEngine";
 import { chatOf, payloadFrom, unreadCount, useSwaps } from "../store/swaps";
@@ -150,6 +151,17 @@ export function SwapDetailScreen() {
   const theirRef = sentRef?.reference || null;
   // Agent receiving fiat: has this customer paid from this account before?
   const payerHistory = iReceiveFiat ? engine.payerHistoryFor(id) : null;
+  // The customer's own M-Pesa number, when they shared it privately (agent sells).
+  const customerPhone = (() => {
+    if (!isAgent || root.terms.fiat.currency !== "KES") return null;
+    try {
+      const terms = parsePrivateTerms(rec.local.privateTermsBytes ?? payloadFrom(rec, root.customer, "request")?.private_terms ?? "");
+      return terms?.payer ? mpesaPhone(terms.payer.channel, terms.payer.details) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const pay = rec.local.fiatPayout;
 
   // Say who the clock is for: "You pay within" vs "robotop pays within".
   const deadline =
@@ -338,6 +350,36 @@ export function SwapDetailScreen() {
             ? `${them} has completed ${payerHistory.account.swaps} ${payerHistory.account.swaps === 1 ? "swap" : "swaps"} with you from ${payerHistory.payer}, since ${new Date(payerHistory.account.firstAt * 1000).toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })}.`
             : `${them} hasn't paid you from ${payerHistory.payer} before${payerHistory.otherAccounts ? `, though they have from ${payerHistory.otherAccounts} other ${payerHistory.otherAccounts === 1 ? "account" : "accounts"}` : ""}. Check the money came from that account, not from someone else paying on their behalf.`}
         </Notice>
+      )}
+
+      {/* Automation status on the agent's KES side, with a manual bridge fallback */}
+      {isAgent && root.terms.fiat.currency === "KES" && !st.disputed && ["secured", "fiat_sent"].includes(st.status) && (
+        iPayFiat
+          ? pay ? (
+              <Card tone={st.status === "fiat_sent" ? "primary" : "accent"}>
+                <Row
+                  icon="smartphone"
+                  title={st.status === "fiat_sent" ? "Paid over M-Pesa" : "Paying over M-Pesa…"}
+                  subtitle={st.status === "fiat_sent" ? "The M-Pesa receipt is this swap's payment reference" : "The invoice is being paid from your wallet"}
+                  right={<Badge label={st.status === "fiat_sent" ? "Sent" : "Paying"} tone={st.status === "fiat_sent" ? "success" : "warning"} />}
+                />
+              </Card>
+            ) : st.status === "secured" ? (
+              <Card tone="alt">
+                <Row icon="zap" title="Not paying automatically" subtitle="Switch payout automation on in Me → Automated payments" />
+                <Button small kind="secondary" title={`Pay ${view.fiatLabel} over the bridge`} loading={busy === "bridge"} onPress={() => void run("bridge", () => engine.payFiatViaBridge(id), "M-Pesa payment started")} />
+              </Card>
+            ) : null
+          : rec.local.promptStartedAt ? (
+              <Card tone="accent">
+                <Row
+                  icon="smartphone"
+                  title="M-Pesa prompt sent"
+                  subtitle={customerPhone ? `Waiting for ${them} to approve it on +${customerPhone}` : `Waiting for ${them} to approve it on their phone`}
+                  right={<Badge label="Waiting" tone="warning" />}
+                />
+              </Card>
+            ) : null
       )}
 
       <Collapsible title="Details" summary={`${view.fiatLabel} · ${formatSats(root.terms.bitcoin.amount)} · ${ch.short}`}>

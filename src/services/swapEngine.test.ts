@@ -6,10 +6,23 @@ jest.mock("@react-native-async-storage/async-storage", () => {
     removeItem: jest.fn(async (k: string) => { delete disk[k]; }),
   };
 });
+jest.mock("expo-constants", () => ({}));
 jest.mock("./secure", () => ({
   getSecret: jest.fn(async () => "cc".repeat(32)), setSecret: jest.fn(async () => undefined),
 }));
-jest.mock("./wallet", () => ({ findHtlc: jest.fn(), payHoldInvoice: jest.fn(), payoutInvoice: jest.fn(), claimHtlc: jest.fn(async () => undefined) }));
+jest.mock("./wallet", () => ({
+  findHtlc: jest.fn(), payHoldInvoice: jest.fn(), payoutInvoice: jest.fn(),
+  claimHtlc: jest.fn(async () => undefined),
+  parseInput: jest.fn(async () => ({})),
+  prepareSend: jest.fn(async () => ({ amountSats: 1000n, feeSats: 10n, send: jest.fn(async () => undefined) })),
+  balanceSats: jest.fn(async () => 1_000_000n),
+  idempotencyUuid: (seed: string) => seed,
+}));
+jest.mock("./payhero", () => ({
+  initiatePrompt: jest.fn(async () => "prompt-ref-1"),
+  promptStatus: jest.fn(async () => "pending"),
+  findCollection: jest.fn(async () => null),
+}));
 jest.mock("./nostr", () => ({
   query: jest.fn(async () => []),
   publish: jest.fn(async (event) => event),
@@ -26,9 +39,11 @@ import { actionTemplate, rootTemplate } from "../protocol/events";
 import { SWAP_PROFILE } from "../protocol/constants";
 import { useSwaps, hydrateSwaps, persistPaymentBindings, swapState } from "../store/swaps";
 import { htlcPreimage, paymentHashOf, type KeyRing } from "../lib/keys";
-import { closeOverdueSwap, escalateUnconfirmedPayment, onEngineChange, signedRecord, startEngine, stopEngine, verifyIncomingLock } from "./swapEngine";
+import { closeOverdueSwap, escalateUnconfirmedPayment, onEngineChange, payFiatViaBridge, signedRecord, startEngine, stopEngine, verifyIncomingLock } from "./swapEngine";
 import * as nostr from "./nostr";
 import * as wallet from "./wallet";
+import * as payhero from "./payhero";
+import { useAutomation } from "../store/automation";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { encryptedSwapStorage } from "./swapStorage";
 import type { PayloadBody, SwapPayload } from "../protocol/payloads";
@@ -483,6 +498,222 @@ describe("recording a refund", () => {
       htlc: { paymentHash: lockHash, status: "returned", expiresAt: 14400 } } as wallet.WalletTx);
     await runEngine(agentRing);
     expect(swapState(useSwaps.getState().records[id]).status).toBe("refunded");
+  });
+});
+
+describe("automating the fiat leg", () => {
+  const MPESA = "mpesa_phone_ke_kes@2";
+  const BRIDGE_HASH = "cc".repeat(32);
+  const RECEIPT = `https://bitcoin.co.ke/receipt/${BRIDGE_HASH}`;
+  const payoutTerms = JSON.stringify({ payout: { channel: MPESA, details: { phoneNumber: "+254712345678" } } });
+  const payerTerms = JSON.stringify({ payer: { channel: MPESA, details: { phoneNumber: "+254712345678" } } });
+
+  /** A btc_to_fiat swap the agent has secured; the customer is paid over M-Pesa. */
+  function securedPayout() {
+    const root = finalizeEvent(rootTemplate({
+      agent, customer, escrow, resolver, descriptorId: "bb".repeat(32),
+      createdAt: 100 + serial++, expiresAt: 700,
+      terms: { direction: "btc_to_fiat", fiat: { currency: "KES", amount: "100" },
+        bitcoin: { unit: "sat", network: "spark", amount: "1000" }, payment_channel: MPESA,
+        deadlines: { fiat_pay_by: 4500, fiat_confirm_by: 10800 } },
+    }), customerSk);
+    useSwaps.getState().upsertRoot(root, agent);
+    // The customer announced and locked their bitcoin before the agent accepted.
+    announce(root.id);
+    const accept = finalizeEvent(actionTemplate(root.id, root.id, "core/accept", undefined, [], 500), agentSk);
+    const secure = finalizeEvent(actionTemplate(root.id, accept.id, "core/secure", undefined, [], 600), escrowSk);
+    useSwaps.getState().addActions(root.id, [accept, secure]);
+    useSwaps.getState().patchLocal(root.id, { privateTermsBytes: payoutTerms });
+    return root.id;
+  }
+
+  /** A fiat_to_btc swap the agent has secured; the customer pays from M-Pesa. */
+  function securedBuy() {
+    const root = finalizeEvent(rootTemplate({
+      agent, customer, escrow, resolver, descriptorId: "bb".repeat(32),
+      createdAt: 100 + serial++, expiresAt: 700,
+      terms: { direction: "fiat_to_btc", fiat: { currency: "KES", amount: "100" },
+        bitcoin: { unit: "sat", network: "spark", amount: "1000" }, payment_channel: MPESA,
+        deadlines: { fiat_pay_by: 4500, fiat_confirm_by: 10800 } },
+    }), customerSk);
+    useSwaps.getState().upsertRoot(root, agent);
+    const accept = finalizeEvent(actionTemplate(root.id, root.id, "core/accept", undefined, [], 500), agentSk);
+    const secure = finalizeEvent(actionTemplate(root.id, accept.id, "core/secure", undefined, [], 600), escrowSk);
+    useSwaps.getState().addActions(root.id, [accept, secure]);
+    useSwaps.getState().patchLocal(root.id, { privateTermsBytes: payerTerms });
+    return root.id;
+  }
+
+  /** A fiat_to_btc swap the AGENT holds: the customer has marked the fiat sent. */
+  function agentSold() {
+    const root = finalizeEvent(rootTemplate({
+      agent, customer, escrow, resolver, descriptorId: "bb".repeat(32),
+      createdAt: 100 + serial++, expiresAt: 700,
+      terms: { direction: "fiat_to_btc", fiat: { currency: "KES", amount: "100" },
+        bitcoin: { unit: "sat", network: "spark", amount: "1000" }, payment_channel: MPESA,
+        deadlines: { fiat_pay_by: 4500, fiat_confirm_by: 10800 } },
+    }), customerSk);
+    useSwaps.getState().upsertRoot(root, agent);
+    const accept = finalizeEvent(actionTemplate(root.id, root.id, "core/accept", undefined, [], 500), agentSk);
+    const secure = finalizeEvent(actionTemplate(root.id, accept.id, "core/secure", undefined, [], 600), escrowSk);
+    const sent = finalizeEvent(actionTemplate(root.id, secure.id, "swap/fiat_sent", { payment_reference: "ref-1" }, [], 700), customerSk);
+    useSwaps.getState().addActions(root.id, [accept, secure, sent]);
+    return root.id;
+  }
+
+  /** The bitcoin.co.ke bridge answering over HTTP: a range read, then a KES invoice. */
+  function serveBridge(withReceipt = true) {
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async (url: unknown) => {
+      const body = String(url).includes("?amount=")
+        ? {
+            pr: "lnbc100n1bridge", routes: [], converted: 100,
+            ...(withReceipt ? { successAction: { tag: "url", description: "View your M-Pesa receipt", url: RECEIPT } } : {}),
+          }
+        : { tag: "payRequest", minSendable: 1000, maxSendable: 100000000000 };
+      return { ok: true, json: async () => body };
+    }) as unknown as typeof fetch;
+  }
+
+  beforeEach(() => {
+    jest.mocked(wallet.balanceSats).mockResolvedValue(1_000_000n);
+    jest.mocked(wallet.parseInput).mockResolvedValue({} as unknown as Parameters<typeof wallet.prepareSend>[0]);
+    jest.mocked(wallet.prepareSend).mockResolvedValue({
+      amountSats: 1000n, feeSats: 10n, send: jest.fn(async () => undefined),
+    } as unknown as wallet.PreparedSend);
+  });
+
+  afterEach(() => {
+    delete (globalThis as { fetch?: unknown }).fetch;
+    useAutomation.setState({ autoPayout: false, autoRelease: false, autoPrompt: false });
+  });
+
+  /** The wallet holds the customer's lock and the paid bridge payout. */
+  function locksFound() {
+    jest.mocked(wallet.findHtlc).mockImplementation(async (h) =>
+      h === BRIDGE_HASH
+        ? { id: "payout", amountSats: 1000n, status: "complete" as const, htlc: { paymentHash: BRIDGE_HASH, status: "complete" as const, expiresAt: 0 } } as unknown as wallet.WalletTx
+        : h === hash
+          ? { id: "lock", amountSats: 1000n, status: "pending" as const, htlc: { paymentHash: hash, status: "waiting" as const, expiresAt: 14400 } } as unknown as wallet.WalletTx
+          : null);
+  }
+
+  it("pays the customer over the bridge and records the receipt when automation is on", async () => {
+    const id = securedPayout();
+    serveBridge();
+    useAutomation.setState({ autoPayout: true });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    locksFound();
+    await runEngine(agentRing);
+    const rec = useSwaps.getState().records[id];
+    expect(rec.local.fiatPayout).toMatchObject({ paymentHash: BRIDGE_HASH, receiptUrl: RECEIPT });
+    expect(wallet.prepareSend).toHaveBeenCalledWith(expect.anything(), undefined, undefined, `pontmore/fiat-payout/${id}`);
+    expect(swapState(rec).status).toBe("fiat_sent");
+  });
+
+  it("does nothing while payout automation is off", async () => {
+    const id = securedPayout();
+    serveBridge();
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(wallet.prepareSend).not.toHaveBeenCalled();
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("secured");
+  });
+
+  it("pays over the bridge when the user taps it by hand, whatever the toggles say", async () => {
+    const id = securedPayout();
+    serveBridge();
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    startEngine(agentRing);
+    try {
+      await payFiatViaBridge(id);
+    } finally {
+      stopEngine();
+    }
+    expect(useSwaps.getState().records[id].local.fiatPayout).toMatchObject({ paymentHash: BRIDGE_HASH });
+    expect(wallet.prepareSend).toHaveBeenCalledWith(expect.anything(), undefined, undefined, `pontmore/fiat-payout/${id}`);
+  });
+
+  it("never pays an invoice that won't deliver KES (a claimed number)", async () => {
+    const id = securedPayout();
+    serveBridge(false);
+    useAutomation.setState({ autoPayout: true });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(wallet.prepareSend).not.toHaveBeenCalled();
+    expect(useSwaps.getState().records[id].local.lastError).toContain("collects bitcoin");
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("secured");
+  });
+
+  it("refuses to pay when the bridge quotes a different KES amount", async () => {
+    const id = securedPayout();
+    (globalThis as { fetch?: unknown }).fetch = jest.fn(async (url: unknown) => {
+      const body = String(url).includes("?amount=")
+        ? { pr: "lnbc90n1bridge", routes: [], converted: 90, successAction: { tag: "url", url: RECEIPT } }
+        : { tag: "payRequest", minSendable: 1000, maxSendable: 100000000000 };
+      return { ok: true, json: async () => body };
+    }) as unknown as typeof fetch;
+    useAutomation.setState({ autoPayout: true });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(wallet.prepareSend).not.toHaveBeenCalled();
+    expect(useSwaps.getState().records[id].local.lastError).toContain("different KES");
+  });
+
+  it("does not pay twice after the payout completed", async () => {
+    const id = securedPayout();
+    serveBridge();
+    useAutomation.setState({ autoPayout: true });
+    locksFound();
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    await runEngine(agentRing);
+    expect(wallet.prepareSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("pushes an M-Pesa prompt to the customer once the lock is secured", async () => {
+    const id = securedBuy();
+    useAutomation.setState({ autoPrompt: true, payheroConfigured: true, payheroChannel: "234" });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(payhero.initiatePrompt).toHaveBeenCalledWith(expect.objectContaining({ kes: 100, channelId: "234" }));
+    expect(useSwaps.getState().records[id].local.payheroRef).toBe("prompt-ref-1");
+  });
+
+  it("does nothing while prompt automation is off", async () => {
+    const id = securedBuy();
+    useAutomation.setState({ payheroChannel: "234" });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(payhero.initiatePrompt).not.toHaveBeenCalled();
+    expect(useSwaps.getState().records[id].local.promptStartedAt).toBeUndefined();
+  });
+
+  it("confirms and releases on a verified Payhero match", async () => {
+    const id = agentSold();
+    jest.mocked(payhero.findCollection).mockResolvedValue({ id: "t1", kes: 100, reference: "ref-1" });
+    useAutomation.setState({ autoRelease: true, payheroConfigured: true });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    // The receiver confirms, authorizes settlement and sends its release preimage.
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("settlement_authorized");
+  });
+
+  it("stays manual without release automation", async () => {
+    const id = agentSold();
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(payhero.findCollection).not.toHaveBeenCalled();
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("fiat_sent");
+  });
+
+  it("stops confirming close to the confirmation deadline", async () => {
+    const id = agentSold();
+    jest.mocked(payhero.findCollection).mockResolvedValue({ id: "t1", kes: 100 });
+    useAutomation.setState({ autoRelease: true, payheroConfigured: true });
+    jest.spyOn(Date, "now").mockReturnValue(10501_000);
+    await runEngine(agentRing);
+    expect(payhero.findCollection).not.toHaveBeenCalled();
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("fiat_sent");
   });
 });
 

@@ -10,6 +10,7 @@ import { describeSwap } from "../lib/swapView";
 import { useSession } from "../store/session";
 import { useColors, useIsDark } from "../ui/theme";
 import { AgentSetupScreen, DeskScreen } from "../screens/agent";
+import { AutomationScreen } from "../screens/automation";
 import { BackupScreen } from "../screens/backup";
 import { AgentProfileScreen, DiscoverScreen } from "../screens/discover";
 import { HomeScreen, TransactionsScreen } from "../screens/home";
@@ -110,6 +111,7 @@ export function RootNavigator() {
             <Stack.Screen name="AgentProfile" component={AgentProfileScreen} />
             <Stack.Screen name="AgentSetup" component={AgentSetupScreen} />
             <Stack.Screen name="Identity" component={IdentityScreen} />
+            <Stack.Screen name="Automation" component={AutomationScreen} />
             <Stack.Screen name="Relays" component={RelaysScreen} />
             <Stack.Screen name="SignOut" component={SignOutScreen} />
           </>

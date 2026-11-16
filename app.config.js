@@ -70,6 +70,7 @@ export default {
       breezApiKey: process.env.EXPO_PUBLIC_BREEZ_API_KEY,
       breezNetwork: process.env.EXPO_PUBLIC_BREEZ_NETWORK || "mainnet",
       defaultRelays: process.env.EXPO_PUBLIC_DEFAULT_RELAYS,
+      mpesaBridge: process.env.EXPO_PUBLIC_MPESA_BRIDGE,
     },
   },
 };

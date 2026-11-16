@@ -33,6 +33,16 @@ export interface SwapLocal {
   celebratedAt?: number;
   /** Agent: the customer's paying account was added to the payer history. */
   payerRecordedAt?: number;
+  /**
+   * Agent buys: a bridge payout in flight — the KES invoice we requested for
+   * the customer's number. Set before the wallet pays it; cleared only when
+   * the wallet confirms the sats never left, so a paid invoice is never lost.
+   */
+  fiatPayout?: { paymentHash: string; receiptUrl: string; startedAt: number };
+  /** Agent sells: a Payhero prompt pushed to the customer's phone. */
+  promptStartedAt?: number;
+  /** The reference Payhero named for that prompt, when it named one. */
+  payheroRef?: string;
 }
 
 export interface SwapRecord {

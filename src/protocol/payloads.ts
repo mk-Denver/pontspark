@@ -27,6 +27,12 @@ export interface PrivateTerms {
   spark_address?: string;
   /** Where the agent should send fiat; required when the customer sells bitcoin. */
   payout?: PaymentDetails;
+  /**
+   * Where the customer pays from; optional, shared only inside the gift wrap.
+   * It is what lets an automated agent push an M-Pesa prompt to the customer's
+   * phone and match their payment, instead of waiting on a manual transfer.
+   */
+  payer?: PaymentDetails;
 }
 
 export type PayloadBody =
@@ -194,7 +200,9 @@ export function parsePaymentReference(bytes: string): { reference: string; payer
 export function parsePrivateTerms(bytes: string): PrivateTerms | null {
   try {
     const v: unknown = JSON.parse(bytes);
-    if (!object(v) || !optionalString(v.spark_address) || (v.payout !== undefined && !paymentDetails(v.payout))) return null;
+    if (!object(v) || !optionalString(v.spark_address) ||
+        (v.payout !== undefined && !paymentDetails(v.payout)) ||
+        (v.payer !== undefined && !paymentDetails(v.payer))) return null;
     return v as PrivateTerms;
   } catch {
     return null;

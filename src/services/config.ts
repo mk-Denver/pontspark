@@ -4,6 +4,7 @@ interface Extra {
   breezApiKey?: string;
   breezNetwork?: string;
   defaultRelays?: string;
+  mpesaBridge?: string;
 }
 
 const extra = (Constants.expoConfig?.extra ?? {}) as Extra;
@@ -15,3 +16,6 @@ export const DEFAULT_RELAYS: string[] = (extra.defaultRelays || "wss://relay.dam
   .split(",")
   .map((r) => r.trim())
   .filter((r) => r.startsWith("wss://"));
+
+/** The LNURL bridge that delivers KES to M-Pesa phone numbers. */
+export const config = { mpesaBridge: extra.mpesaBridge?.trim() || null };

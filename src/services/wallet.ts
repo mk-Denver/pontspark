@@ -367,7 +367,7 @@ export interface PreparedSend {
   send: () => Promise<WalletTx>;
 }
 
-export async function prepareSend(input: ParsedInput, amountSats?: bigint, comment?: string): Promise<PreparedSend> {
+export async function prepareSend(input: ParsedInput, amountSats?: bigint, comment?: string, idempotencyKey?: string): Promise<PreparedSend> {
   const s = await connect();
   if (input.type === "lnurl") {
     if (!amountSats) throw new Error("Enter an amount");
@@ -384,7 +384,7 @@ export async function prepareSend(input: ParsedInput, amountSats?: bigint, comme
       amountSats: BigInt(prepared.amountSats),
       feeSats: BigInt(prepared.feeSats),
       send: async () => {
-        const res = await s.lnurlPay({ prepareResponse: prepared, idempotencyKey: undefined });
+        const res = await s.lnurlPay({ prepareResponse: prepared, idempotencyKey: idempotencyKey ?? undefined });
         return toTx(res.payment);
       },
     };
@@ -407,7 +407,7 @@ export async function prepareSend(input: ParsedInput, amountSats?: bigint, comme
         input.type === "onchain"
           ? new SendPaymentOptions.BitcoinAddress({ confirmationSpeed: OnchainConfirmationSpeed.Medium })
           : undefined;
-      const res = await s.sendPayment({ prepareResponse: prepared, options, idempotencyKey: undefined });
+      const res = await s.sendPayment({ prepareResponse: prepared, options, idempotencyKey: idempotencyKey ?? undefined });
       return toTx(res.payment);
     },
   };

@@ -12,6 +12,7 @@ import { BREEZ_NETWORK } from "../services/config";
 import { publish, relayStatus, sign } from "../services/nostr";
 import { profileTemplate } from "../protocol/events";
 import { useAgent } from "../store/agent";
+import { useAutomation } from "../store/automation";
 import { useSession } from "../store/session";
 import { useSwaps } from "../store/swaps";
 import { useWallet } from "../store/wallet";
@@ -63,6 +64,24 @@ export function ActivityScreen() {
         </Card>
       )}
     </Screen>
+  );
+}
+
+/** One-line status of the user-controlled M-Pesa automation, off by default. */
+function AutomationRow() {
+  const nav = useNavigation<any>();
+  const a = useAutomation();
+  const parts = [a.autoPayout && "payout", a.autoRelease && a.payheroConfigured && "release", a.autoPrompt && a.payheroConfigured && "prompts"].filter(Boolean);
+  const subtitle = parts.length ? parts.join(" · ") : "Off";
+  return (
+    <Row
+      icon="smartphone"
+      title="Automated payments"
+      subtitle={subtitle}
+      right={parts.length ? <Badge label="On" tone="success" /> : undefined}
+      chevron
+      onPress={() => nav.navigate("Automation")}
+    />
   );
 }
 
@@ -136,6 +155,7 @@ export function MeScreen() {
             onPress={() => setCurrencyOpen(true)}
           />
           <Divider />
+          <AutomationRow />
         </Card>
       </Section>
 
