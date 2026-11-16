@@ -24,8 +24,6 @@ interface AutomationState {
   payheroConfigured: boolean;
   /** The collection channel STK prompts are pushed through (Payhero dashboard). */
   payheroChannel: string;
-  /** The customer's own M-Pesa number, shared privately so an agent can push a prompt. */
-  payerPhone: string;
 
   setBridgeUrl(url: string): void;
   setAutoPayout(v: boolean): void;
@@ -33,7 +31,6 @@ interface AutomationState {
   setAutoPrompt(v: boolean): void;
   setPayheroConfigured(v: boolean): void;
   setPayheroChannel(id: string): void;
-  setPayerPhone(phone: string): void;
   reset(): void;
 }
 
@@ -46,7 +43,6 @@ export const useAutomation = create<AutomationState>()(
       autoPrompt: false,
       payheroConfigured: false,
       payheroChannel: "",
-      payerPhone: "",
 
       setBridgeUrl: (bridgeUrl) => set({ bridgeUrl: bridgeUrl.trim() }),
       setAutoPayout: (autoPayout) => set({ autoPayout }),
@@ -54,9 +50,8 @@ export const useAutomation = create<AutomationState>()(
       setAutoPrompt: (autoPrompt) => set({ autoPrompt }),
       setPayheroConfigured: (payheroConfigured) => set({ payheroConfigured }),
       setPayheroChannel: (payheroChannel) => set({ payheroChannel: payheroChannel.trim() }),
-      setPayerPhone: (payerPhone) => set({ payerPhone: payerPhone.trim() }),
       reset: () =>
-        set({ bridgeUrl: "", autoPayout: false, autoRelease: false, autoPrompt: false, payheroConfigured: false, payheroChannel: "", payerPhone: "" }),
+        set({ bridgeUrl: "", autoPayout: false, autoRelease: false, autoPrompt: false, payheroConfigured: false, payheroChannel: "" }),
     }),
     {
       name: "pontmore.automation",
@@ -68,7 +63,6 @@ export const useAutomation = create<AutomationState>()(
         autoPrompt: s.autoPrompt,
         payheroConfigured: s.payheroConfigured,
         payheroChannel: s.payheroChannel,
-        payerPhone: s.payerPhone,
       }),
     },
   ),

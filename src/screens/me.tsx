@@ -5,7 +5,7 @@ import React, { useState } from "react";
 import { Linking, ScrollView, View } from "react-native";
 
 import { useNow, useSwapList } from "../hooks";
-import { currencyInfo, CURRENCIES } from "../lib/channels";
+import { currencyInfo, CURRENCIES, validateDetails } from "../lib/channels";
 import { npub } from "../lib/links";
 import { isTerminal } from "../protocol/swap";
 import { BREEZ_NETWORK } from "../services/config";
@@ -88,14 +88,16 @@ function AutomationRow() {
 export function MeScreen() {
   const nav = useNavigation<any>();
   const c = useColors();
-  const { keys, profile, mode, setMode, backedUp, currency, setCurrency, setProfile } = useSession();
+  const { keys, profile, mode, setMode, backedUp, currency, setCurrency, setProfile, payerPhone, setPayerPhone } = useSession();
   const configured = useAgent((s) => s.configured);
   const lnAddress = useWallet((s) => s.lightningAddress);
   const leaveAgent = useConfirmLeaveAgent();
   const [currencyOpen, setCurrencyOpen] = useState(false);
   const [nameOpen, setNameOpen] = useState(false);
   const [claimOpen, setClaimOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const [name, setName] = useState(profile.name);
+  const [phone, setPhone] = useState(payerPhone);
   if (!keys) return null;
 
   return (
@@ -155,7 +157,20 @@ export function MeScreen() {
             onPress={() => setCurrencyOpen(true)}
           />
           <Divider />
-          <AutomationRow />
+          {mode === "user" ? (
+            <Row
+              icon="phone"
+              title="M-Pesa number"
+              subtitle={payerPhone || "Where agents send payment prompts"}
+              chevron
+              onPress={() => {
+                setPhone(payerPhone);
+                setPhoneOpen(true);
+              }}
+            />
+          ) : (
+            <AutomationRow />
+          )}
         </Card>
       </Section>
 
@@ -192,6 +207,41 @@ export function MeScreen() {
             />
           ))}
         </ScrollView>
+      </Sheet>
+      <Sheet visible={phoneOpen} onClose={() => setPhoneOpen(false)} title="Your M-Pesa number">
+        <Text muted>
+          Agents push the payment prompt to this number when you buy bitcoin. It rides privately inside the swaps you
+          start, never in your public profile.
+        </Text>
+        <Field
+          label="M-Pesa number"
+          value={phone}
+          onChangeText={setPhone}
+          placeholder="0712 345 678"
+          hint="Leave empty to stop sharing a number"
+          keyboardType="phone-pad"
+          autoComplete="tel"
+        />
+        <Button
+          title="Save"
+          onPress={() => {
+            const raw = phone.trim();
+            if (!raw) {
+              setPayerPhone("");
+              setPhoneOpen(false);
+              toast("Number removed", "success");
+              return;
+            }
+            const check = validateDetails("mpesa_phone_ke_kes", { phoneNumber: raw });
+            if (!check.valid) {
+              toast(check.issues[0]?.message ?? "Enter a valid Kenyan mobile number, e.g. 0712 345 678", "error");
+              return;
+            }
+            setPayerPhone(check.data.phoneNumber ?? raw);
+            setPhoneOpen(false);
+            toast("Number saved", "success");
+          }}
+        />
       </Sheet>
       <Sheet visible={nameOpen} onClose={() => setNameOpen(false)} title="Your name">
         <Field value={name} onChangeText={setName} placeholder="What agents see in chat" maxLength={48} autoFocus />

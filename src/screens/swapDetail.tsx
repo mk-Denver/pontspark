@@ -370,16 +370,31 @@ export function SwapDetailScreen() {
                 <Button small kind="secondary" title={`Pay ${view.fiatLabel} over the bridge`} loading={busy === "bridge"} onPress={() => void run("bridge", () => engine.payFiatViaBridge(id), "M-Pesa payment started")} />
               </Card>
             ) : null
-          : rec.local.promptStartedAt ? (
-              <Card tone="accent">
-                <Row
-                  icon="smartphone"
-                  title="M-Pesa prompt sent"
-                  subtitle={customerPhone ? `Waiting for ${them} to approve it on +${customerPhone}` : `Waiting for ${them} to approve it on their phone`}
-                  right={<Badge label="Waiting" tone="warning" />}
-                />
-              </Card>
-            ) : null
+          : null
+      )}
+
+      {/* The M-Pesa prompt pushed to the customer, with Payhero's verification result */}
+      {isAgent && rec.local.promptStartedAt && root.terms.fiat.currency === "KES" && !st.disputed && ["secured", "fiat_sent"].includes(st.status) && (
+        <Card tone={st.status === "fiat_sent" ? "primary" : "accent"}>
+          <Row
+            icon="smartphone"
+            title={st.status === "fiat_sent" ? "M-Pesa payment confirmed" : "M-Pesa prompt sent"}
+            subtitle={
+              st.status === "fiat_sent"
+                ? rec.local.payheroReceipt
+                  ? `M-Pesa receipt ${rec.local.payheroReceipt}`
+                  : "Payhero verified the payment; the swap is settling"
+                : customerPhone
+                  ? `Waiting for ${them} to approve it on +${customerPhone}`
+                  : `Waiting for ${them} to approve it on their phone`
+            }
+            right={
+              st.status === "fiat_sent"
+                ? <Badge label="Paid" tone="success" />
+                : <Badge label="Waiting" tone="warning" />
+            }
+          />
+        </Card>
       )}
 
       <Collapsible title="Details" summary={`${view.fiatLabel} · ${formatSats(root.terms.bitcoin.amount)} · ${ch.short}`}>

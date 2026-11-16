@@ -41,6 +41,10 @@ export interface SwapLocal {
   fiatPayout?: { paymentHash: string; receiptUrl: string; startedAt: number };
   /** Agent sells: a Payhero prompt pushed to the customer's phone. */
   promptStartedAt?: number;
+  /** After a push, the throttled Payhero status read (seconds since epoch). */
+  promptCheckedAt?: number;
+  /** The M-Pesa receipt Payhero reported once the prompt was paid. */
+  payheroReceipt?: string;
   /** The reference Payhero named for that prompt, when it named one. */
   payheroRef?: string;
 }

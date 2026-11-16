@@ -20,7 +20,7 @@ jest.mock("./wallet", () => ({
 }));
 jest.mock("./payhero", () => ({
   initiatePrompt: jest.fn(async () => "prompt-ref-1"),
-  promptStatus: jest.fn(async () => "pending"),
+  promptStatus: jest.fn(async () => ({ status: "pending" as const })),
   findCollection: jest.fn(async () => null),
 }));
 jest.mock("./nostr", () => ({
@@ -31,7 +31,9 @@ jest.mock("./nostr", () => ({
   sign: jest.fn((template, sk) => require("nostr-tools/pure").finalizeEvent(template, sk)),
 }));
 jest.mock("../store/agent", () => ({}));
-jest.mock("../store/session", () => ({}));
+jest.mock("../store/session", () => ({
+  useSession: { getState: () => ({ payerPhone: "", profile: { name: "" } }) },
+}));
 jest.mock("../store/wallet", () => ({ useWallet: { getState: () => ({ refresh: async () => undefined }) } }));
 
 import { finalizeEvent, generateSecretKey, getPublicKey } from "nostr-tools/pure";
@@ -580,6 +582,7 @@ describe("automating the fiat leg", () => {
     jest.mocked(wallet.prepareSend).mockResolvedValue({
       amountSats: 1000n, feeSats: 10n, send: jest.fn(async () => undefined),
     } as unknown as wallet.PreparedSend);
+    jest.mocked(payhero.promptStatus).mockResolvedValue({ status: "pending" });
   });
 
   afterEach(() => {
@@ -695,6 +698,19 @@ describe("automating the fiat leg", () => {
     jest.spyOn(Date, "now").mockReturnValue(1000_000);
     await runEngine(agentRing);
     // The receiver confirms, authorizes settlement and sends its release preimage.
+    expect(swapState(useSwaps.getState().records[id]).status).toBe("settlement_authorized");
+  });
+
+  it("verifies a pushed prompt by its Payhero reference before scanning", async () => {
+    const id = agentSold();
+    useSwaps.getState().patchLocal(id, { promptStartedAt: 800, payheroRef: "prompt-ref-1" });
+    jest.mocked(payhero.promptStatus).mockResolvedValue({ status: "complete", receipt: "SKQ96C7K7H" });
+    useAutomation.setState({ autoRelease: true, payheroConfigured: true });
+    jest.spyOn(Date, "now").mockReturnValue(1000_000);
+    await runEngine(agentRing);
+    expect(payhero.promptStatus).toHaveBeenCalledWith("prompt-ref-1");
+    expect(payhero.findCollection).not.toHaveBeenCalled();
+    expect(useSwaps.getState().records[id].local.payheroReceipt).toBe("SKQ96C7K7H");
     expect(swapState(useSwaps.getState().records[id]).status).toBe("settlement_authorized");
   });
 

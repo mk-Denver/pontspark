@@ -792,6 +792,9 @@ async function lockAndSecure(id: string): Promise<boolean> {
 /** How long a started bridge payout gets to show up in the wallet before it's asked about again. */
 const PAYOUT_SETTLE_SECS = 5 * 60;
 
+/** Minimum gap between Payhero status reads for one pushed prompt. */
+const PROMPT_POLL_SECS = 5;
+
 /**
  * The toggles gate starting new fiat actions, and Payhero features also need
  * credentials. They are read at the moment of action, so switching a toggle
@@ -955,9 +958,13 @@ async function autoConfirmFiat(id: string): Promise<boolean> {
 
   const pushed = rec.local.payheroRef;
   if (pushed) {
+    const checkedAt = rec.local.promptCheckedAt ?? 0;
+    if (now() - checkedAt < PROMPT_POLL_SECS) return false;
+    useSwaps.getState().patchLocal(id, { promptCheckedAt: now() });
     const status = await promptStatus(pushed).catch(() => null);
-    if (status === "pending") return false;
-    if (status === "complete") {
+    if (status?.status === "pending") return false;
+    if (status?.status === "complete") {
+      if (status.receipt) useSwaps.getState().patchLocal(id, { payheroReceipt: status.receipt });
       await confirmAndRelease(id);
       return true;
     }
@@ -1049,7 +1056,7 @@ export interface NewSwap {
  * phone and match their payment, instead of waiting on a manual transfer.
  */
 function customerPayerTerms(input: NewSwap): PrivateTerms {
-  const phone = useAutomation.getState().payerPhone;
+  const phone = useSession.getState().payerPhone;
   if (!phone) return {};
   const { valid, data } = validateDetails(input.channel, { phoneNumber: phone });
   return valid ? { payer: { channel: input.channel, details: data } } : {};

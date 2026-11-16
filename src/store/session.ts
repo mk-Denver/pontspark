@@ -29,6 +29,8 @@ interface SessionState {
   currency: string;
   profile: Profile;
   hideBalance: boolean;
+  /** Personal mode: the M-Pesa number agents push payment prompts to. */
+  payerPhone: string;
   hydrated: boolean;
 
   boot(): Promise<void>;
@@ -39,6 +41,7 @@ interface SessionState {
   setRelays(relays: string[]): void;
   setCurrency(code: string): void;
   setProfile(p: Profile): void;
+  setPayerPhone(phone: string): void;
   toggleHideBalance(): void;
   signOut(): Promise<void>;
 }
@@ -54,6 +57,7 @@ export const useSession = create<SessionState>()(
       currency: "KES",
       profile: { name: "", about: "" },
       hideBalance: false,
+      payerPhone: "",
       hydrated: false,
 
       async boot() {
@@ -87,11 +91,12 @@ export const useSession = create<SessionState>()(
       },
       setCurrency: (currency) => set({ currency }),
       setProfile: (profile) => set({ profile }),
+      setPayerPhone: (payerPhone) => set({ payerPhone: payerPhone.trim() }),
       toggleHideBalance: () => set({ hideBalance: !get().hideBalance }),
 
       async signOut() {
         await wallet.wipeWallet();
-        set({ keys: null, phase: "onboarding", backedUp: false, mode: "user", profile: { name: "", about: "" } });
+        set({ keys: null, phase: "onboarding", backedUp: false, mode: "user", profile: { name: "", about: "" }, payerPhone: "" });
       },
     }),
     {
@@ -104,6 +109,7 @@ export const useSession = create<SessionState>()(
         currency: s.currency,
         profile: s.profile,
         hideBalance: s.hideBalance,
+        payerPhone: s.payerPhone,
       }),
       onRehydrateStorage: () => () => useSession.setState({ hydrated: true }),
     },

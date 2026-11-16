@@ -143,11 +143,11 @@ function payerMatches(tx: PayheroTx, payerTail?: string): boolean {
 }
 
 /**
- * Push a payment prompt to a customer's M-Pesa phone. The money lands in the
- * agent's Payhero account; the returned reference is what later status reads
- * are keyed on. Returns null when Payhero accepted the request but named no
- * reference — the push may still reach the phone, so verification falls back
- * to scanning the account's transactions.
+ * Push a payment prompt to a customer's M-Pesa phone. The money settles into
+ * the agent's registered till, paybill or bank account; the returned reference
+ * is what later status reads are keyed on. Returns null when Payhero accepted
+ * the request but named no reference — the push may still reach the phone, so
+ * verification falls back to scanning the account's transactions.
  */
 export async function initiatePrompt(params: {
   kes: number;
@@ -162,7 +162,7 @@ export async function initiatePrompt(params: {
       phone_number: params.phone,
       channel_id: Number(params.channelId),
       provider: "m-pesa",
-      external_reference: params.externalReference.slice(0, 8),
+      external_reference: params.externalReference.slice(0, 50),
       callback_url: "#", // Pontspark has no server; results are polled.
     }),
   });
@@ -173,16 +173,28 @@ export async function initiatePrompt(params: {
   return ref === undefined ? null : String(ref);
 }
 
-/** One status read for a prompt Payhero accepted, by its reference. */
-export async function promptStatus(reference: string): Promise<"complete" | "pending" | "failed"> {
-  const v = await request(`/transactions/${encodeURIComponent(reference)}`);
-  const tx = v && typeof v === "object" ? normalizeTx(v as Record<string, unknown>) : null;
-  if (!tx) throw new Error("Payhero returned an unreadable transaction");
-  if (txComplete(tx)) return "complete";
-  const failed = !tx.status || ["FAILED", "CANCEL", "CANCELLED", "CANCELED", "TIMEOUT", "INVALID", "ERROR"].some((s) =>
-    tx.status!.toUpperCase().includes(s),
+export interface PromptStatus {
+  status: "complete" | "pending" | "failed";
+  /** The M-Pesa receipt Payhero saw for this prompt, when it has one. */
+  receipt?: string;
+}
+
+/**
+ * One status read for a prompt Payhero accepted, keyed by the reference the
+ * push returned. Payhero's status endpoint reports the M-Pesa receipt as
+ * `provider_reference` and does not repeat the amount, so nothing here may
+ * require one. Anything that isn't SUCCESS or FAILED is still queued.
+ */
+export async function promptStatus(reference: string): Promise<PromptStatus> {
+  const v = await request(`/transaction-status?reference=${encodeURIComponent(reference)}`);
+  const obj = v && typeof v === "object" ? (v as Record<string, unknown>) : {};
+  const status = typeof obj.status === "string" ? obj.status.toUpperCase() : "";
+  const receipt = [obj.provider_reference, obj.third_party_reference].find(
+    (x): x is string => typeof x === "string" && x.length > 0,
   );
-  return failed ? "failed" : "pending";
+  if (status === "SUCCESS") return { status: "complete", receipt };
+  if (status === "FAILED") return { status: "failed", receipt };
+  return { status: "pending", receipt };
 }
 
 /**

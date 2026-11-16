@@ -9,6 +9,7 @@ import {
 } from "../services/payhero";
 import { bridgeBase } from "../services/bridge";
 import { useAutomation } from "../store/automation";
+import { useSession } from "../store/session";
 import { Badge, Button, Card, Divider, Field, Notice, Row, Screen, Section, Text, Toggle, success } from "../ui/components";
 import { confirm, toast } from "../ui/extras";
 import { space } from "../ui/theme";
@@ -21,12 +22,12 @@ import { space } from "../ui/theme";
  */
 export function AutomationScreen() {
   const nav = useNavigation<any>();
+  const mode = useSession((s) => s.mode);
   const automation = useAutomation();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [channel, setChannel] = useState(automation.payheroChannel);
   const [bridge, setBridge] = useState(automation.bridgeUrl);
-  const [payerPhone, setPayerPhone] = useState(automation.payerPhone);
   const [busy, setBusy] = useState(false);
 
   const savePayhero = async () => {
@@ -66,6 +67,16 @@ export function AutomationScreen() {
     setPassword("");
     toast("Payhero credentials removed", "success");
   };
+
+  if (mode !== "agent") {
+    return (
+      <Screen back title="Automated payments">
+        <Notice tone="info" title="Agent mode only">
+          Automated payments are how an agent fulfils the fiat leg of a swap. Switch to agent mode in Me to set them up.
+        </Notice>
+      </Screen>
+    );
+  }
 
   return (
     <Screen back title="Automated payments">
@@ -159,23 +170,6 @@ export function AutomationScreen() {
             value={automation.autoPrompt}
             onChange={automation.setAutoPrompt}
           />
-        </Card>
-      </Section>
-
-      <Section title="Buy bitcoin: pay from your own number">
-        <Text muted>
-          Share the M-Pesa number you pay from so an agent can push the payment prompt straight to your phone. It
-          travels privately, only inside a swap you start.
-        </Text>
-        <Card style={{ paddingVertical: space.sm }}>
-          <Field
-            label="Your M-Pesa number"
-            value={payerPhone}
-            onChangeText={setPayerPhone}
-            placeholder="0712 345 678"
-            hint="Left out of swaps until you save it here"
-          />
-          <Button small kind="secondary" title="Save number" onPress={() => { automation.setPayerPhone(payerPhone); toast("Number saved", "success"); }} />
         </Card>
       </Section>
 

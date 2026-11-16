@@ -210,8 +210,11 @@ export function ReviewSwapScreen() {
   const listing = useDiscovery((s) => s.agents[agentPk]);
   const offer = listing?.offers.find((o) => o.event.id === offerId);
   const backedUp = useSession((s) => s.backedUp);
+  const payerPhone = useSession((s) => s.payerPhone);
+  const setPayerPhone = useSession((s) => s.setPayerPhone);
   const { saved, save } = usePayouts();
   const [payout, setPayout] = useState<ChannelDetails>(saved[channel] ?? {});
+  const [phone, setPhone] = useState(payerPhone);
   const [busy, setBusy] = useState(false);
   const ch = channelInfo(channel);
 
@@ -224,6 +227,7 @@ export function ReviewSwapScreen() {
   }
   const q = quote(offer, direction, amount)!;
   const buying = direction === "fiat_to_btc";
+  const payerPhoneApplies = buying && channel.replace(/@\d+$/, "") === "mpesa_phone_ke_kes";
   const needsBackup = buying && !backedUp;
   const limitOk = checkLimits(offer, direction, amount) === "ok";
   const payoutOk = buying || detailsComplete(channel, payout);
@@ -232,6 +236,18 @@ export function ReviewSwapScreen() {
   const start = async () => {
     setBusy(true);
     try {
+      if (payerPhoneApplies) {
+        const raw = phone.trim();
+        if (raw) {
+          const check = validateDetails(channel, { phoneNumber: raw });
+          if (!check.valid) {
+            toastError(new Error(check.issues[0]?.message ?? "Enter a valid M-Pesa number, e.g. 0712 345 678"));
+            setBusy(false);
+            return;
+          }
+          setPayerPhone(check.data.phoneNumber ?? raw);
+        }
+      }
       const normalized = buying ? undefined : validateDetails(channel, payout).data;
       if (normalized) save(channel, normalized);
       const id = await createSwap({ listing, offer, direction, fiatAmount: amount, channel, payout: normalized });
@@ -287,6 +303,24 @@ export function ReviewSwapScreen() {
             Shared privately with this agent only, never published.
           </Text>
           <ChannelFields channel={channel} value={payout} onChange={setPayout} />
+        </Card>
+      )}
+
+      {payerPhoneApplies && (
+        <Card>
+          <Text variant="heading">Where should the M-Pesa prompt reach you?</Text>
+          <Text variant="caption" muted>
+            Shared privately with this agent only, so it can push the payment prompt to your phone. Leave it empty to
+            pay without a prompt.
+          </Text>
+          <Field
+            label="Your M-Pesa number"
+            value={phone}
+            onChangeText={setPhone}
+            placeholder="0712 345 678"
+            keyboardType="phone-pad"
+            autoComplete="tel"
+          />
         </Card>
       )}
 

@@ -92,24 +92,26 @@ describe("txComplete", () => {
 });
 
 describe("promptStatus", () => {
-  it("reads a completed prompt", async () => {
-    serve(200, { transaction_reference: "r1", status: "COMPLETE", amount: 100 });
-    await expect(promptStatus("r1")).resolves.toBe("complete");
+  it("reads a completed prompt and its M-Pesa receipt", async () => {
+    serve(200, { status: "SUCCESS", success: true, provider_reference: "SKQ96C7K7H" });
+    await expect(promptStatus("r1")).resolves.toEqual({ status: "complete", receipt: "SKQ96C7K7H" });
+    const call = jest.mocked(globalThis.fetch).mock.calls[0] as unknown as [string, RequestInit];
+    expect(call[0]).toBe("https://backend.payhero.co.ke/api/v2/transaction-status?reference=r1");
   });
 
   it("reads a still-running prompt", async () => {
-    serve(200, { transaction_reference: "r1", status: "QUEUED", amount: 100 });
-    await expect(promptStatus("r1")).resolves.toBe("pending");
+    serve(200, { status: "QUEUED", success: false });
+    await expect(promptStatus("r1")).resolves.toMatchObject({ status: "pending" });
   });
 
   it("reads a failed prompt", async () => {
-    serve(200, { transaction_reference: "r1", status: "FAILED", amount: 100 });
-    await expect(promptStatus("r1")).resolves.toBe("failed");
+    serve(200, { status: "FAILED", success: false });
+    await expect(promptStatus("r1")).resolves.toMatchObject({ status: "failed" });
   });
 
-  it("rejects an unreadable record", async () => {
-    serve(200, { status: "COMPLETE" });
-    await expect(promptStatus("r1")).rejects.toThrow("unreadable transaction");
+  it("treats a response without a status as still running", async () => {
+    serve(200, { success: false });
+    await expect(promptStatus("r1")).resolves.toMatchObject({ status: "pending" });
   });
 });
 
@@ -119,8 +121,16 @@ describe("initiatePrompt", () => {
     await expect(initiatePrompt({ kes: 100, phone: "254712345678", channelId: "234", externalReference: "abcdefgh-xyz" })).resolves.toBe("pay-123");
     const [, init] = jest.mocked(globalThis.fetch).mock.calls[0] as unknown as [string, RequestInit];
     expect(JSON.parse(String(init.body))).toMatchObject({
-      amount: 100, phone_number: "254712345678", channel_id: 234, provider: "m-pesa", external_reference: "abcdefgh",
+      amount: 100, phone_number: "254712345678", channel_id: 234, provider: "m-pesa", external_reference: "abcdefgh-xyz",
     });
+  });
+
+  it("caps the external reference at Payhero's limit, keeping the swap id intact", async () => {
+    serve(200, { success: true, reference: "pay-123" });
+    const id = "a".repeat(64);
+    await initiatePrompt({ kes: 100, phone: "254712345678", channelId: "234", externalReference: id });
+    const [, init] = jest.mocked(globalThis.fetch).mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body)).external_reference).toBe("a".repeat(50));
   });
 
   it("still works when Payhero names no reference", async () => {
